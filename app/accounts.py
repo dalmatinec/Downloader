@@ -23,9 +23,9 @@ log = logging.getLogger(__name__)
 HEALTH_EVERY = 300        # проверка аккаунтов, сек
 PENDING_EVERY = 900       # проверка заявок на вступление, сек
 STATUS_TEXT = {
-    "active": "🟢 работает",
-    "reserve": "🟡 в резерве",
-    "dead": "🔴 потерян",
+    "active": "🟢 основной, рассылает",
+    "reserve": "🟡 запасной",
+    "dead": "🔴 потерян, бан или удален",
     "frozen": "🧊 заморожен",
     "limited": "🟠 спамблок",
     "disabled": "⚪ отключён",
@@ -34,7 +34,7 @@ STATUS_TEXT = {
 
 def acc_label(acc) -> str:
     if acc is None:
-        return "—"
+        return "нет"
     if acc["username"]:
         return f"@{acc['username']}"
     return acc["name"] or acc["phone"] or f"#{acc['id']}"
@@ -237,26 +237,26 @@ class AccountManager:
             await self._mark_lost(acc_id, v)
             log.warning("Аккаунт %s выбыл: %s", acc_id, v.reason)
             if not was_active:
-                await self.notifier.send(f"⚠️ Резервный аккаунт {acc_label(acc)} выбыл: {v.reason}")
+                await self.notifier.send(f"⚠️ Запасной аккаунт {acc_label(acc)} выбыл: {v.reason}")
                 await self._warn_reserves()
                 return
             new = await self._activate_next()
             if new:
                 await self.notifier.send(
-                    "🔁 <b>Аккаунт заменён</b>\n"
+                    "🔁 <b>Аккаунт заменен</b>\n"
                     f"❌ {acc_label(acc)}: {v.reason}\n"
-                    f"✅ Теперь рассылает {acc_label(new)}")
+                    f"✅ Теперь рассылает {acc_label(new)}\n\nРассылка продолжается. Добавь новый запасной аккаунт, чтобы запас был всегда.")
                 await self._warn_reserves()
             else:
                 await self.notifier.send(
                     "‼️ <b>Рассылка остановлена</b>\n"
                     f"❌ {acc_label(acc)}: {v.reason}\n"
-                    "Живых резервных аккаунтов нет. Добавь аккаунт в разделе «Аккаунты».")
+                    "Запасных аккаунтов больше нет. Добавь аккаунт: Меню, Аккаунты, Добавить аккаунт.")
 
     async def _warn_reserves(self) -> None:
         reserves = [a for a in await self.db.accounts() if a["status"] == "reserve"]
         if not reserves:
-            await self.notifier.send("⚠️ Резервных аккаунтов не осталось. Если основной выбьет, рассылка встанет.",
+            await self.notifier.send("⚠️ Запасных аккаунтов не осталось. Если основной аккаунт выбьет, рассылка остановится. Добавь запасной.",
                                      key="no_reserves", cooldown=6 * 3600)
 
     async def _activate_next(self, exclude: set[int] | None = None):
@@ -268,7 +268,7 @@ class AccountManager:
             client, v = await self._connect(acc)
             if v and v.account_lost:
                 await self._mark_lost(acc["id"], v)
-                await self.notifier.send(f"❌ Резерв {acc_label(acc)} тоже не годится: {v.reason}")
+                await self.notifier.send(f"❌ Запасной {acc_label(acc)} тоже не работает: {v.reason}")
                 continue
             if client is None:
                 continue  # нет связи, попробуем следующий
@@ -370,7 +370,7 @@ class AccountManager:
             v = await _probe(client)
             self.clients.pop(acc_id, None)
             await _disconnect(client)
-            return "✅ Аккаунт отвечает, можно вернуть в резерв." if v is None else f"❌ {v.reason}"
+            return "✅ Аккаунт работает. Можно вернуть в запас." if v is None else f"❌ {v.reason}"
         v = await _probe(client)
         if v is None:
             return "✅ Аккаунт в порядке"

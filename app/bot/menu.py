@@ -1,4 +1,4 @@
-"""Главное меню, журнал, пауза."""
+"""Главное меню, помощь, журнал, пауза."""
 from __future__ import annotations
 
 import re
@@ -22,41 +22,60 @@ async def home_view(db: DB, mgr: AccountManager, cfg: Config):
     act = mgr.active()
     acc = await db.account(act[0]) if act else None
     accounts = await db.accounts()
-    reserves = sum(a["status"] == "reserve" for a in accounts)
+    spare = sum(a["status"] == "reserve" for a in accounts)
     slots = await db.slots()
     on = sum(s["enabled"] for s in slots)
     groups = await db.groups()
     err = sum(g["status"] == "error" for g in groups)
-    pend = sum(g["status"] == "pending" for g in groups)
-    sent, failed = await db.stats_today()
+    sent, _ = await db.stats_today()
     paused = await db.setting("paused") == "1"
 
-    lines = ["<b>📡 Панель рассылки</b>", ""]
+    lines = ["📡 <b>Панель рассылки</b>", ""]
     if mgr.storage_error:
-        lines += [f"⚠️ <b>Хранилище:</b> {esc(mgr.storage_error)}", ""]
-    lines.append(f"👤 Рассылает: <b>{esc(acc_label(acc))}</b>" if acc else "👤 Рассылает: ⚠️ <b>нет аккаунта</b>")
-    lines.append(f"🛟 В резерве: {reserves}")
-    lines.append(f"🧩 Слоты: {on} работает из {len(slots)}")
-    g_line = f"👥 Группы: {len(groups)}"
-    if err:
-        g_line += f" · ⚠️ {err} с ошибкой"
-    if pend:
-        g_line += f" · ⏳ {pend} ждут одобрения"
-    lines.append(g_line)
-    lines.append(f"📨 Сегодня: {sent} отправлено" + (f", {failed} ошибок" if failed else ""))
+        lines += [f"⚠️ Хранилище постов: {esc(mgr.storage_error)}", ""]
+    if acc:
+        lines.append(f"👤 Рассылает: <b>{esc(acc_label(acc))}</b>")
+    else:
+        lines.append("👤 Рассылает: ⚠️ <b>нет аккаунта</b>, добавь в разделе Аккаунты")
+    lines.append(f"🛟 Запасных аккаунтов: {spare}")
+    lines.append(f"📢 Слотов включено: {on} из {len(slots)}")
+    lines.append(f"👥 Групп: {len(groups)}" + (f", с ошибкой: {err}" if err else ""))
+    lines.append(f"📨 Отправлено сегодня: {sent}")
     if paused:
-        lines += ["", "⏸ <b>Вся рассылка на паузе</b>"]
+        lines += ["", "⏸ <b>Рассылка на паузе</b>"]
     elif acc:
         lines.append(f"⏭ Следующая отправка: {fmt_next(await db.next_due_at(), cfg.tz)}")
 
     markup = kb(
-        [btn("🧩 Слоты", Nav(to="slots")), btn("👥 Группы", Nav(to="groups"))],
+        [btn("📢 Слоты", Nav(to="slots")), btn("👥 Группы", Nav(to="groups"))],
         [btn("👤 Аккаунты", Nav(to="accounts")), btn("⚙️ Настройки", Nav(to="settings"))],
-        [btn("📜 Журнал", Nav(to="log")), btn("👮 Админы", Nav(to="admins"))],
-        [btn("▶️ Запустить рассылку" if paused else "⏸ Пауза всей рассылки", Nav(to="pause")),
-         btn("🔄", Nav(to="home"))],
+        [btn("📜 Журнал", Nav(to="log")), btn("❓ Помощь", Nav(to="help"))],
+        [btn("▶️ Запустить" if paused else "⏸ Пауза", Nav(to="pause")), btn("🔄 Обновить", Nav(to="home"))],
     )
     return "\n".join(lines), markup
+
+
+HELP = """❓ <b>Как это работает</b>
+
+<b>1. Аккаунты</b>
+Добавь основной аккаунт и 1 или 2 запасных.
+🟢 Основной рассылает посты.
+🟡 Запасные молчат и ждут.
+
+<b>2. Группы</b>
+Пришли ссылки на группы. Аккаунты сами в них вступят.
+
+<b>3. Слоты</b>
+Нажми Новый слот, перешли пост, выбери интервал и группы, нажми Запустить.
+
+<b>Если аккаунт забанят, заморозят или удалят</b>
+Бот сам переключится на запасной аккаунт и пришлет уведомление. Рассылка не остановится. Тебе нужно только добавить новый запасной аккаунт, чтобы запас был всегда.
+
+<b>Если аккаунт получил спамблок</b>
+Бот уберет его из работы. Зайди в этот аккаунт и напиши @SpamBot. Когда блок снимут, открой аккаунт в боте и нажми Вернуть в запас.
+
+<b>Пауза</b>
+Кнопка Пауза в меню останавливает всю рассылку. Нажми Запустить, чтобы продолжить."""
 
 
 @router.message(CommandStart())
@@ -68,9 +87,19 @@ async def cmd_start(message: Message, state: FSMContext, db: DB, mgr: AccountMan
     await render(message, *await home_view(db, mgr, cfg))
 
 
+@router.message(Command("help"))
+async def cmd_help(message: Message):
+    await render(message, HELP, kb([HOME]))
+
+
 @router.callback_query(Nav.filter(F.to == "home"))
 async def cb_home(call: CallbackQuery, db: DB, mgr: AccountManager, cfg: Config):
     await render(call, *await home_view(db, mgr, cfg))
+
+
+@router.callback_query(Nav.filter(F.to == "help"))
+async def cb_help(call: CallbackQuery):
+    await render(call, HELP, kb([btn("👤 К аккаунтам", Nav(to="accounts")), HOME]))
 
 
 @router.callback_query(Nav.filter(F.to == "noop"))
@@ -90,7 +119,7 @@ async def cb_pause(call: CallbackQuery, db: DB, mgr: AccountManager, cfg: Config
 @router.callback_query(Nav.filter(F.to == "log"))
 async def cb_log(call: CallbackQuery, db: DB, cfg: Config):
     events = await db.events(25)
-    lines = ["<b>📜 Журнал</b> — последние события", ""]
+    lines = ["📜 <b>Журнал</b>, последние события", ""]
     for e in events:
         text = re.sub(r"<[^>]+>", "", e["text"]).replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
         lines.append(f"<code>{fmt_ts(e['ts'], cfg.tz)}</code> {esc(text)}")
@@ -99,7 +128,7 @@ async def cb_log(call: CallbackQuery, db: DB, cfg: Config):
     text = "\n".join(lines)
     if len(text) > 4000:
         text = text[:4000].rsplit("\n", 1)[0]
-    await render(call, text, kb([btn("🔄", Nav(to="log")), HOME]))
+    await render(call, text, kb([btn("🔄 Обновить", Nav(to="log")), HOME]))
 
 
 @router.message()

@@ -46,7 +46,7 @@ async def supervised(name: str, factory, notifier: Notifier) -> None:
             raise
         except Exception as e:
             log.exception("Задача %s упала", name)
-            await notifier.send(f"⚠️ Модуль «{name}» упал и будет перезапущен:\n<code>{type(e).__name__}: {e}</code>",
+            await notifier.send(f"⚠️ Сбой в модуле {name}. Перезапускаю его сам.\n<code>{type(e).__name__}: {e}</code>",
                                 key=f"crash:{name}", cooldown=1800)
         if time.monotonic() - started > 600:
             delay = 5
@@ -90,7 +90,7 @@ async def main() -> None:
         asyncio.create_task(supervised("проверка аккаунтов", mgr.health_loop, notifier)),
         asyncio.create_task(supervised("вступление в группы", mgr.join_loop, notifier)),
     ]
-    await notifier.send("✅ Бот запущен. /start — открыть панель", key="started", cooldown=60)
+    await notifier.send("✅ Бот запущен. Нажми /start, чтобы открыть меню.", key="started", cooldown=60)
     try:
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:

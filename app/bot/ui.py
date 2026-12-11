@@ -21,24 +21,29 @@ class Nav(CallbackData, prefix="nav"):
 class SlotCb(CallbackData, prefix="sl"):
     a: str
     id: int = 0
+    v: int = 0      # значение (интервал в минутах)
+    w: int = 0      # 1 = идём по мастеру создания слота
 
 
 class SlotGroupCb(CallbackData, prefix="sg"):
-    a: str          # t — переключить, all, none, page
+    a: str          # t (переключить), all, none, page
     s: int
     g: int = 0
     p: int = 0
+    w: int = 0
 
 
 class PostCb(CallbackData, prefix="po"):
     a: str
     id: int = 0
+    w: int = 0
 
 
 class GroupCb(CallbackData, prefix="gr"):
     a: str
     id: int = 0
     p: int = 0
+    w: int = 0
 
 
 class AccCb(CallbackData, prefix="ac"):
@@ -87,14 +92,20 @@ def kb(*rows) -> InlineKeyboardMarkup:
 HOME = btn("🏠 Меню", Nav(to="home"))
 
 
+def grid(buttons: list[InlineKeyboardButton], cols: int = 2) -> list[list[InlineKeyboardButton]]:
+    """Раскладывает кнопки по cols в ряд."""
+    buttons = [b for b in buttons if b]
+    return [buttons[i:i + cols] for i in range(0, len(buttons), cols)]
+
+
 def pager(total: int, page: int, size: int, make) -> list[InlineKeyboardButton]:
     pages = max(1, (total + size - 1) // size)
     if pages == 1:
         return []
     row = []
-    row.append(btn("‹", make(page - 1)) if page > 0 else btn(" ", Nav(to="noop")))
+    row.append(btn("◀️", make(page - 1)) if page > 0 else btn(" ", Nav(to="noop")))
     row.append(btn(f"{page + 1}/{pages}", Nav(to="noop")))
-    row.append(btn("›", make(page + 1)) if page < pages - 1 else btn(" ", Nav(to="noop")))
+    row.append(btn("▶️", make(page + 1)) if page < pages - 1 else btn(" ", Nav(to="noop")))
     return row
 
 
@@ -128,7 +139,7 @@ def short(s: str, n: int) -> str:
 
 def fmt_ts(ts: int | None, tz: ZoneInfo) -> str:
     if not ts:
-        return "—"
+        return "нет"
     d = datetime.fromtimestamp(ts, tz)
     today = datetime.now(tz).date()
     if d.date() == today:
@@ -138,7 +149,7 @@ def fmt_ts(ts: int | None, tz: ZoneInfo) -> str:
 
 def fmt_next(ts: int | None, tz: ZoneInfo) -> str:
     if ts is None:
-        return "—"
+        return "нет"
     if ts <= int(datetime.now(tz).timestamp()):
         return "сейчас"
     return fmt_ts(ts, tz)

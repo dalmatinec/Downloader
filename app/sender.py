@@ -99,7 +99,7 @@ class Sender:
                 if v.seconds >= 600:
                     acc = await self.db.account(acc_id)
                     await self.notifier.send(
-                        f"⏳ {acc_label(acc)} получил FloodWait на {v.seconds // 60} мин, рассылка ждёт",
+                        f"⏳ Telegram попросил {acc_label(acc)} подождать {v.seconds // 60} мин. Рассылка продолжится сама.",
                         key=f"flood:{acc_id}", cooldown=1800)
             elif v.kind == Kind.SLOWMODE:
                 await self.db.pause_group(gid, now() + v.seconds + 10)
@@ -112,8 +112,8 @@ class Sender:
             elif v.kind == Kind.POST_MISSING:
                 await self.db.postpone(sid, gid, 60, skip_post=True)
                 await self.notifier.send(
-                    f"🧩 Слот «{job['slot_name']}»: пост №{posts.index(post) + 1} не пересылается ({v.reason}). "
-                    "Замени его в админке.", key=f"post:{post['id']}", cooldown=6 * 3600)
+                    f"📝 Слот {job['slot_name']}: пост {posts.index(post) + 1} не отправляется, {v.reason}. "
+                    "Замени его: Слоты, слот, Посты.", key=f"post:{post['id']}", cooldown=6 * 3600)
             elif v.kind == Kind.NETWORK:
                 await self.db.postpone(sid, gid, 60)
             else:
@@ -127,7 +127,7 @@ class Sender:
         if group["status"] == "error":
             await self.db.clear_group_error(gid)
             self.notifier.forget(f"group:{gid}")
-        log.info("Отправлено: слот «%s» → %s", job["slot_name"], title)
+        log.info("Отправлено: слот %s в %s", job["slot_name"], title)
         return True
 
     async def _group_problem(self, gid: int, title: str, reason: str) -> None:
