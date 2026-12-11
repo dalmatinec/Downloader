@@ -1,0 +1,16 @@
+# Вариант без Docker. Положи репозиторий в /opt/userbot, сделай venv:
+#   python3 -m venv /opt/userbot/.venv && /opt/userbot/.venv/bin/pip install -r /opt/userbot/requirements.txt
+# Потом: sudo cp deploy/userbot.service /etc/systemd/system/ && sudo systemctl enable --now userbot
+[Unit]
+Description=Telegram userbot sender
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=/opt/userbot
+ExecStart=/opt/userbot/.venv/bin/python -m app.main
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,27 +1,22 @@
 #!/usr/bin/env bash
-# Первая установка. Запускать на сервере из папки репозитория:
+# Первая установка на сервер с Ubuntu/Debian. Запускать из папки репозитория:
 #   sudo bash deploy/setup.sh
 set -e
 cd "$(dirname "$0")/.."
 
-apt-get update -y
-apt-get install -y nginx rsync curl
-
-mkdir -p /var/www/slavyanochka
-rsync -a --delete site/ /var/www/slavyanochka/
-
-rm -f /etc/nginx/sites-enabled/default
-cp deploy/nginx.conf /etc/nginx/sites-available/slavyanochka
-ln -sf /etc/nginx/sites-available/slavyanochka /etc/nginx/sites-enabled/slavyanochka
-
-if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
-  ufw allow 80/tcp
+if ! command -v docker >/dev/null; then
+  echo "Ставлю Docker..."
+  curl -fsSL https://get.docker.com | sh
 fi
 
-nginx -t
-systemctl enable nginx
-systemctl restart nginx
+if [ ! -f .env ]; then
+  cp .env.example .env
+  echo
+  echo "Создал файл .env. Заполни его (nano .env) и запусти этот скрипт ещё раз."
+  exit 0
+fi
 
-IP=$(curl -s -4 --max-time 5 ifconfig.me || hostname -I | awk '{print $1}')
+mkdir -p data
+docker compose up -d --build
 echo
-echo "Готово! Сайт открывается тут: http://$IP"
+echo "Готово! Логи: docker compose logs -f"
