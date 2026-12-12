@@ -84,14 +84,22 @@ async def group_view(db: DB, mgr: AccountManager, cfg: Config, gid: int, page: i
         lines.append("Статус: 🟢 работает")
         if g["pause_until"] > now():
             lines.append(f"🐢 В группе медленный режим, жду до {fmt_ts(g['pause_until'], cfg.tz)}")
-    lines.append(f"🔗 Ссылка: {esc(g['link'])}" if g["link"]
-                 else "🔗 Ссылки нет. Запасные аккаунты не смогут вступить сами. Нажми Ссылка и пришли приглашение.")
     slots = await db.slots_of_group(gid)
     lines.append("📢 Слоты: " + (", ".join(esc(s["name"]) for s in slots) if slots else "нет"))
     lines.append(f"📨 Последняя отправка: {fmt_ts(g['last_sent_at'], cfg.tz)}")
 
     members = {m["account_id"]: m for m in await db.group_memberships(gid)}
     accs = [a for a in await db.accounts() if a["status"] in ("active", "reserve")]
+    outside = [a for a in accs if not (members.get(a["id"]) and members[a["id"]]["status"] == "joined")]
+    if g["link"]:
+        link_line = f"🔗 Ссылка: {esc(g['link'])}"
+    elif not outside:
+        link_line = "🔗 Ссылка не нужна, все аккаунты уже в группе"
+    else:
+        names = ", ".join(esc(acc_label(a)) for a in outside)
+        link_line = (f"🔗 Ссылки нет. Не в группе: {names}. Добавь их в группу вручную, "
+                     "бот сам это увидит. Или нажми Ссылка и пришли приглашение.")
+    lines.insert(-2, link_line)
     if accs:
         lines += ["", "👤 Аккаунты в этой группе:"]
         for a in accs:
@@ -282,7 +290,8 @@ async def cb_importok(call: CallbackQuery, db: DB, mgr: AccountManager):
         return await render(call, "Нет рабочего аккаунта.", kb([HOME]))
     text = f"✅ Добавлено групп: {added}"
     if no_link:
-        text += (f"\n\n⚠️ У {no_link} из них нет открытой ссылки. Запасные аккаунты не смогут в них вступить сами. "
-                 "Открой такую группу и нажми Ссылка.")
+        text += (f"\n\nУ {no_link} из них нет ссылки. Если запасные аккаунты уже состоят в этих группах, "
+                 "все в порядке, бот сам это видит. Если нет, добавь их туда вручную или пришли ссылку "
+                 "в карточке группы.")
     text += "\n\nТеперь отметь группы в нужном слоте."
     await render(call, text, kb([btn("📢 К слотам", Nav(to="slots")), btn("👥 К группам", Nav(to="groups"))]))

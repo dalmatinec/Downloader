@@ -78,7 +78,10 @@ class Sender:
                 await self.db.postpone(sid, gid, 1800)
                 return False
             if state == "nolink":
-                await self._group_problem(gid, title, "аккаунт не в группе, а ссылки для вступления нет")
+                acc = await self.db.account(acc_id)
+                await self._group_problem(
+                    gid, title, f"аккаунт {acc_label(acc)} не состоит в группе, а ссылки для вступления нет. "
+                                "Добавь его в группу вручную или пришли ссылку в карточке группы")
                 return False
             if state.startswith("failed:"):
                 await self._group_problem(gid, title, state.split(":", 1)[1])

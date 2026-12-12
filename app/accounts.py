@@ -21,6 +21,7 @@ from .notify import Notifier
 log = logging.getLogger(__name__)
 
 HEALTH_EVERY = 300        # проверка аккаунтов, сек
+DIALOGS_TTL = 600         # как часто сверять, в каких группах состоит аккаунт, сек
 PENDING_EVERY = 900       # проверка заявок на вступление, сек
 STATUS_TEXT = {
     "active": "🟢 основной, рассылает",
@@ -87,6 +88,7 @@ class AccountManager:
         self.notifier = notifier
         self.clients: dict[int, TelegramClient] = {}
         self.dialogs: dict[int, set[int]] = {}
+        self._dialogs_at: dict[int, float] = {}
         self.offline: dict[int, str] = {}
         self.flood_until: dict[int, float] = {}
         self.next_join_at: dict[int, float] = {}
@@ -162,6 +164,7 @@ class AccountManager:
         async for d in client.iter_dialogs():
             ids.add(d.id)
         self.dialogs[acc_id] = ids
+        self._dialogs_at[acc_id] = time.time()
         for g in await self.db.groups():
             if not g["chat_id"]:
                 continue
@@ -171,6 +174,24 @@ class AccountManager:
                     await self.db.set_membership(acc_id, g["id"], "joined")
             elif m and m["status"] == "joined":
                 await self.db.set_membership(acc_id, g["id"], "left", "аккаунт больше не в группе")
+
+    async def refresh_dialogs(self, acc_id: int, client: TelegramClient, max_age: float = 60) -> set[int]:
+        """Пересчитать группы аккаунта, если последняя сверка была давно.
+        Нужно, если аккаунт добавили в группу вручную, уже после запуска бота."""
+        if time.time() - self._dialogs_at.get(acc_id, 0) > max_age:
+            await self._warm(acc_id, client)
+        return self.dialogs.get(acc_id, set())
+
+    async def sync_all(self, max_age: float = DIALOGS_TTL) -> None:
+        for acc_id, client in list(self.clients.items()):
+            try:
+                await self.refresh_dialogs(acc_id, client, max_age)
+            except Exception as e:
+                v = classify(e)
+                if v.account_lost:
+                    await self.report_lost(acc_id, v)
+                else:
+                    log.warning("Сверка групп аккаунта %s: %s", acc_id, v.reason)
 
     # ================= канал-хранилище =================
     async def _storage_link(self) -> str:
@@ -511,20 +532,24 @@ class AccountManager:
                 continue
             ent = d.entity
             link = f"@{ent.username}" if getattr(ent, "username", None) else ""
+            if not link:
+                link = await _invite_link(client, ent)
             gid = await self.db.upsert_group(d.id, d.name or "", link)
             await self.db.set_membership(acc_id, gid, "joined")
             self.dialogs.setdefault(acc_id, set()).add(d.id)
             added += 1
             no_link += not link
+        await self.sync_all(max_age=0)   # отметить, в каких из этих групп уже есть запасные
         return added, no_link
 
     async def ensure_member(self, acc_id: int, client: TelegramClient, g) -> str:
         """Для рассыльщика: joined | pending | nolink | failed:<причина>."""
         if g["chat_id"] in self.dialogs.get(acc_id, set()):
             return "joined"
-        m = await self.db.membership(acc_id, g["id"])
-        if m and m["status"] == "joined":
+        # аккаунт могли добавить в группу вручную: сверяем заново, прежде чем просить ссылку
+        if g["chat_id"] in await self.refresh_dialogs(acc_id, client):
             return "joined"
+        m = await self.db.membership(acc_id, g["id"])
         if m and m["status"] == "pending":
             return "pending"
         link = links.parse(g["link"] or "")
@@ -572,6 +597,7 @@ class AccountManager:
                     self.offline.pop(acc["id"], None)
                 except Exception:
                     pass
+        await self.sync_all()
         async with self._lock:
             had = self.active_id
             await self._ensure_active()
@@ -664,6 +690,19 @@ async def _pending_approved(client: TelegramClient, g):
             except te.UserNotParticipantError:
                 return None
     return None
+
+
+async def _invite_link(client: TelegramClient, ent) -> str:
+    """Если аккаунт админ с правом приглашать, берем ссылку-приглашение сами."""
+    rights = getattr(ent, "admin_rights", None)
+    if not (getattr(ent, "creator", False) or (rights and rights.invite_users)):
+        return ""
+    try:
+        inv = await client(functions.messages.ExportChatInviteRequest(peer=ent, title="userbot"))
+        parsed = links.parse(inv.link)
+        return parsed.normalized if parsed else ""
+    except Exception:
+        return ""
 
 
 async def _is_frozen(client: TelegramClient) -> bool:
