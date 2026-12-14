@@ -138,9 +138,16 @@ class DB:
         await self.conn.execute("PRAGMA journal_mode=WAL")
         await self.conn.execute("PRAGMA foreign_keys=ON")
         await self.conn.executescript(SCHEMA)
+        await self._migrate()
         for k, v in DEFAULT_SETTINGS.items():
             await self.conn.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (k, v))
         await self.conn.commit()
+
+    async def _migrate(self) -> None:
+        cols = {r[1] for r in await self.all("PRAGMA table_info(slot_groups)")}
+        for name, ddl in (("last_status", "TEXT"), ("last_error", "TEXT"), ("last_try", "INTEGER NOT NULL DEFAULT 0")):
+            if name not in cols:
+                await self.conn.execute(f"ALTER TABLE slot_groups ADD COLUMN {name} {ddl}")
 
     async def close(self) -> None:
         if self.conn:
@@ -374,8 +381,8 @@ class DB:
             "(SELECT COUNT(*) FROM posts p WHERE p.slot_id=s.id) AS posts_count, "
             "(SELECT COUNT(*) FROM slot_groups sg WHERE sg.slot_id=s.id) AS groups_count, "
             "(SELECT COALESCE(SUM(sent_count), 0) FROM slot_groups sg WHERE sg.slot_id=s.id) AS sent_total, "
-            "(SELECT MIN(next_run) FROM slot_groups sg JOIN groups g ON g.id=sg.group_id "
-            "  WHERE sg.slot_id=s.id AND g.enabled=1) AS next_run "
+            "(SELECT MIN(MAX(sg.next_run, g.pause_until)) FROM slot_groups sg JOIN groups g ON g.id=sg.group_id "
+            "  WHERE sg.slot_id=s.id AND g.enabled=1 AND g.status<>'pending' AND g.chat_id IS NOT NULL) AS next_run "
             "FROM slots s WHERE s.id=?", sid)
 
     async def create_slot(self, name: str, interval_min: int = 60) -> int:
@@ -476,10 +483,36 @@ class DB:
     async def mark_sent(self, sid: int, gid: int, interval_min: int) -> None:
         t = now()
         await self.conn.execute(
-            "UPDATE slot_groups SET next_run=?, post_idx=post_idx+1, last_sent=?, sent_count=sent_count+1 "
-            "WHERE slot_id=? AND group_id=?", (t + interval_min * 60, t, sid, gid))
+            "UPDATE slot_groups SET next_run=?, post_idx=post_idx+1, last_sent=?, sent_count=sent_count+1, "
+            "last_status='sent', last_error=NULL, last_try=? "
+            "WHERE slot_id=? AND group_id=?", (t + interval_min * 60, t, t, sid, gid))
         await self.conn.execute("UPDATE groups SET last_sent_at=? WHERE id=?", (t, gid))
         await self.conn.commit()
+
+    async def set_sg_status(self, sid: int, gid: int, status: str, error: str | None = None) -> None:
+        """Итог последней попытки для пары слот+группа: sent | deleted | wait | error."""
+        await self.run("UPDATE slot_groups SET last_status=?, last_error=?, last_try=? WHERE slot_id=? AND group_id=?",
+                       status, error, now(), sid, gid)
+
+    async def slot_report(self, sid: int) -> list[aiosqlite.Row]:
+        return await self.all(
+            "SELECT sg.*, g.title, g.link, g.enabled, g.chat_id, g.status AS gstatus, g.last_error AS gerror, "
+            "g.pause_until FROM slot_groups sg JOIN groups g ON g.id=sg.group_id "
+            "WHERE sg.slot_id=? ORDER BY g.title COLLATE NOCASE", sid)
+
+    async def retry_slot_problems(self, sid: int) -> int:
+        """Сбросить ошибки групп слота и отправить в них заново. Возвращает число групп."""
+        rows = await self.all(
+            "SELECT g.id FROM slot_groups sg JOIN groups g ON g.id=sg.group_id WHERE sg.slot_id=? "
+            "AND (g.status='error' OR g.pause_until>? OR sg.last_status IN ('error','deleted','wait'))", sid, now())
+        for r in rows:
+            await self.conn.execute("UPDATE groups SET status='ok', last_error=NULL, pause_until=0 "
+                                    "WHERE id=? AND status<>'pending'", (r["id"],))
+            await self.conn.execute("UPDATE memberships SET status='left' WHERE group_id=? "
+                                    "AND status IN ('failed','kicked')", (r["id"],))
+            await self.conn.execute("UPDATE slot_groups SET next_run=0 WHERE slot_id=? AND group_id=?", (sid, r["id"]))
+        await self.conn.commit()
+        return len(rows)
 
     async def postpone(self, sid: int, gid: int, seconds: int, skip_post: bool = False) -> None:
         await self.run("UPDATE slot_groups SET next_run=?, post_idx=post_idx+? WHERE slot_id=? AND group_id=?",

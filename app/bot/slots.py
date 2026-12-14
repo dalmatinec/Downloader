@@ -11,7 +11,7 @@ from aiogram.types import (CallbackQuery, Message, MessageOriginChannel, Message
                            MessageOriginHiddenUser, MessageOriginUser)
 
 from ..config import Config
-from ..db import DB
+from ..db import DB, now
 from ..sender import Sender
 from .ui import (HOME, GroupCb, Nav, PostCb, SlotCb, SlotGroupCb, St, btn, esc, fmt_interval, fmt_next, fmt_ts,
                  grid, kb, pager, parse_interval, render, short)
@@ -348,9 +348,73 @@ async def slot_view(db: DB, cfg: Config, sid: int):
         [btn(f"📝 Посты: {s['posts_count']}", SlotCb(a="posts", id=sid)),
          btn(f"👥 Группы: {s['groups_count']}", SlotGroupCb(a="page", s=sid))],
         [btn("⏱ Интервал", SlotCb(a="interval", id=sid)), btn("✏️ Название", SlotCb(a="rename", id=sid))],
-        [btn("🗑 Удалить", SlotCb(a="del", id=sid)), btn("⬅️ Назад", Nav(to="slots"))],
+        [btn("📊 Куда дошло", SlotCb(a="report", id=sid)), btn("🗑 Удалить", SlotCb(a="del", id=sid))],
+        [btn("⬅️ Назад", Nav(to="slots"))],
     )
     return "\n".join(lines), markup
+
+
+# ================= отчет: куда дошло, куда нет =================
+async def report_view(db: DB, cfg: Config, sid: int):
+    s = await db.slot(sid)
+    if not s:
+        return "Слот не найден.", kb([btn("⬅️ Назад", Nav(to="slots"))])
+    t = now()
+    items = []
+    for r in await db.slot_report(sid):
+        name = esc(short(r["title"] or r["link"], 28))
+        if not r["enabled"]:
+            items.append((3, f"⏸ {name}: группа выключена"))
+        elif r["gstatus"] == "pending" or not r["chat_id"]:
+            items.append((2, f"⏳ {name}: ждет одобрения заявки"))
+        elif r["gstatus"] == "error":
+            items.append((0, f"⚠️ {name}: {esc(r['gerror'])}. Повтор {fmt_next(r['pause_until'], cfg.tz)}"))
+        elif r["last_status"] == "deleted":
+            items.append((0, f"🗑 {name}: пост удалили в группе"))
+        elif r["last_status"] == "error":
+            items.append((0, f"⚠️ {name}: {esc(r['last_error'])}"))
+        elif r["pause_until"] > t:
+            items.append((1, f"🐢 {name}: медленный режим до {fmt_ts(r['pause_until'], cfg.tz)}"))
+        elif r["last_status"] == "wait":
+            items.append((1, f"⏳ {name}: {esc(r['last_error'])}"))
+        elif r["last_status"] == "sent":
+            items.append((4, f"✅ {name}: {fmt_ts(r['last_sent'], cfg.tz)}"))
+        else:
+            items.append((2, f"⏳ {name}: еще не отправлял, в очереди"))
+    ok = sum(k == 4 for k, _ in items)
+    bad = sum(k == 0 for k, _ in items)
+    wait = len(items) - ok - bad
+    lines = [f"📊 <b>Куда дошло: {esc(s['name'])}</b>", "",
+             f"✅ Дошло: {ok}    ⚠️ Проблемы: {bad}    ⏳ Ждут: {wait}", ""]
+    if not s["enabled"]:
+        lines += ["⏸ Слот выключен, рассылка по нему не идет.", ""]
+    if not items:
+        lines.append("В слоте нет групп.")
+    body = [line for _, line in sorted(items, key=lambda x: x[0])]
+    text = "\n".join(lines)
+    for i, line in enumerate(body):
+        if len(text) + len(line) > 3700:
+            text += f"\n...и еще {len(body) - i}"
+            break
+        text += "\n" + line
+    if bad:
+        text += "\n\nЧто значит ⚠️ и что делать, написано прямо в строке. Когда исправишь, нажми Повторить ошибки."
+    rows = [[btn("🔄 Обновить", SlotCb(a="report", id=sid)), btn("🔁 Повторить ошибки", SlotCb(a="retry", id=sid))],
+            [btn("⬅️ Назад", SlotCb(a="view", id=sid))]]
+    return text, kb(*rows)
+
+
+@router.callback_query(SlotCb.filter(F.a == "report"))
+async def cb_report(call: CallbackQuery, callback_data: SlotCb, db: DB, cfg: Config):
+    await render(call, *await report_view(db, cfg, callback_data.id))
+
+
+@router.callback_query(SlotCb.filter(F.a == "retry"))
+async def cb_retry(call: CallbackQuery, callback_data: SlotCb, db: DB, cfg: Config, sender: Sender):
+    n = await db.retry_slot_problems(callback_data.id)
+    sender.poke()
+    await call.answer(f"🔁 Пробую снова: {n} групп" if n else "Проблемных групп нет", show_alert=bool(n))
+    await render(call, *await report_view(db, cfg, callback_data.id))
 
 
 @router.callback_query(SlotCb.filter(F.a == "view"))

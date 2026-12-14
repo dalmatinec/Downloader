@@ -77,6 +77,12 @@ def classify(e: BaseException) -> Verdict:
     for cls, reason in _FORBIDDEN.items():
         if isinstance(e, cls):
             return Verdict(Kind.FORBIDDEN, reason)
+    if "TOPIC_CLOSED" in msg or "TOPIC_DELETED" in msg:
+        return Verdict(Kind.FORBIDDEN, "в группе закрыта тема для сообщений")
+    if "ALLOW_PAYMENT_REQUIRED" in msg or "PAYMENT_REQUIRED" in msg:
+        return Verdict(Kind.FORBIDDEN, "в группе платные сообщения")
+    if "SEND_" in msg and "FORBIDDEN" in msg:
+        return Verdict(Kind.FORBIDDEN, "в группе запрещен такой тип сообщений")
 
     if isinstance(e, te.ChannelPrivateError):
         return Verdict(Kind.NOT_MEMBER, "аккаунт не в группе или его выгнали")
